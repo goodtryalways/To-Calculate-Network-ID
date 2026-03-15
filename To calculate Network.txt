@@ -1,0 +1,105 @@
+# ===========================================================
+# Subnet Calculator - PowerShell v4+ / ISE compatible
+# Edit the three variables below then press F5
+# ===========================================================
+
+$ipaddress = "10.45.33.100"
+$subnet    = "255.255.254.0"
+$gateway   = "10.45.32.1"
+
+# -----------------------------------------------------------
+
+function Get-PrefixLength {
+    param([string]$Mask)
+    $Mask = $Mask.TrimStart("/").Trim()
+    if ($Mask -match '^[0-9]{1,2}$') {
+        $n = [int]$Mask
+        if ($n -ge 0 -and $n -le 32) { return $n }
+    }
+    if ($Mask -match '\.') {
+        $count = 0
+        foreach ($octet in $Mask.Split(".")) {
+            $bits = [System.Convert]::ToString([int]$octet, 2).PadLeft(8, '0')
+            foreach ($ch in $bits.ToCharArray()) {
+                if ($ch -eq '1') { $count++ }
+            }
+        }
+        return $count
+    }
+    throw "Invalid subnet: $Mask"
+}
+
+function Get-DottedMask {
+    param([int]$Prefix)
+    $bits = ("1" * $Prefix).PadRight(32, "0")
+    $octets = @()
+    foreach ($i in 0..3) {
+        $octets += [System.Convert]::ToInt32($bits.Substring($i * 8, 8), 2)
+    }
+    return $octets -join "."
+}
+
+function Get-IPInt {
+    param([string]$IP)
+    $bytes = ([System.Net.IPAddress]::Parse($IP)).GetAddressBytes()
+    $result = [int64]$bytes[0] * 16777216
+    $result = $result + [int64]$bytes[1] * 65536
+    $result = $result + [int64]$bytes[2] * 256
+    $result = $result + [int64]$bytes[3]
+    return $result
+}
+
+function Get-IntIP {
+    param([int64]$n)
+    $a = [int](($n -shr 24) -band 255)
+    $b = [int](($n -shr 16) -band 255)
+    $c = [int](($n -shr 8) -band 255)
+    $d = [int]($n -band 255)
+    return "$a.$b.$c.$d"
+}
+
+# -----------------------------------------------------------
+try {
+    $prefix  = Get-PrefixLength $subnet
+    $ones    = [int64]4294967295
+    $shift   = 32 - $prefix
+    $maskInt = ($ones -shl $shift) -band $ones
+    $wildInt = $ones -band ($ones -bxor $maskInt)
+
+    $ipInt  = Get-IPInt $ipaddress
+    $netInt = $ipInt -band $maskInt
+    $bcInt  = $netInt -bor $wildInt
+    $hosts  = [math]::Pow(2, $shift) - 2
+    $cidr   = (Get-IntIP $netInt) + "/" + $prefix
+
+    Write-Host ""
+    Write-Host "  +-----------------------------------------+" -ForegroundColor Cyan
+    Write-Host "  |      SUBNET CALCULATION RESULT          |" -ForegroundColor Cyan
+    Write-Host "  +-----------------------------------------+" -ForegroundColor Cyan
+    Write-Host "  Input IP        : $ipaddress"
+    Write-Host "  Subnet Mask     : $(Get-DottedMask $prefix)"
+    Write-Host "  CIDR Prefix     : /$prefix"
+    Write-Host "  Network Address : $(Get-IntIP $netInt)"
+    Write-Host "  Broadcast       : $(Get-IntIP $bcInt)"
+    Write-Host "  First Host      : $(Get-IntIP ($netInt + 1))"
+    Write-Host "  Last Host       : $(Get-IntIP ($bcInt - 1))"
+    Write-Host "  Usable Hosts    : $([int]$hosts)"
+    Write-Host ""
+    Write-Host "  CIDR Notation   : $cidr" -ForegroundColor Green
+    Write-Host ""
+
+    if ($gateway -ne "") {
+        $gwInt  = Get-IPInt $gateway
+        $gwNet  = $gwInt -band $maskInt
+        Write-Host "  Gateway         : $gateway"
+        if ($gwNet -eq $netInt) {
+            Write-Host "  Gateway Valid   : YES - within subnet" -ForegroundColor Green
+        } else {
+            Write-Host "  Gateway Valid   : NO  - outside subnet!" -ForegroundColor Red
+        }
+        Write-Host ""
+    }
+}
+catch {
+    Write-Host "ERROR: $_" -ForegroundColor Red
+}
