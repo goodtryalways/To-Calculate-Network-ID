@@ -1,0 +1,229 @@
+# ===========================================================
+# Subnet Calculator - PowerShell v4+ / ISE compatible
+# Press F5 to run
+#
+# USAGE:
+#   $action = "details"   -> auto-detects IP, subnet, gateway
+#                            from this machine and prints them
+#   $action = "calculate" -> calculates subnet using the three
+#                            variables below
+#
+# WORKFLOW:
+#   1. Set $action = "details"   and press F5
+#      Copy the printed $ipaddress / $subnet / $gateway lines
+#      and paste them back into this script (replacing below)
+#   2. Set $action = "calculate" and press F5
+# ===========================================================
+
+$action = "calculate"
+
+# --- Used by calculate action - paste details output here --
+ $ipaddress = "10.222.209.97"
+  $subnet    = "255.255.255.0"
+  $gateway   = "10.222.209.229"
+# -----------------------------------------------------------
+
+
+function Get-PrefixLength {
+    param([string]$Mask)
+    $Mask = $Mask.TrimStart("/").Trim()
+    if ($Mask -match '^[0-9]{1,2}$') {
+        $n = [int]$Mask
+        if ($n -ge 0 -and $n -le 32) { return $n }
+    }
+    if ($Mask -match '\.') {
+        $count = 0
+        foreach ($octet in $Mask.Split(".")) {
+            $bits = [System.Convert]::ToString([int]$octet, 2).PadLeft(8, '0')
+            foreach ($ch in $bits.ToCharArray()) {
+                if ($ch -eq '1') { $count++ }
+            }
+        }
+        return $count
+    }
+    throw "Invalid subnet: $Mask"
+}
+
+function Get-DottedMask {
+    param([int]$Prefix)
+    $bits = ("1" * $Prefix).PadRight(32, "0")
+    $octets = @()
+    foreach ($i in 0..3) {
+        $octets += [System.Convert]::ToInt32($bits.Substring($i * 8, 8), 2)
+    }
+    return $octets -join "."
+}
+
+function Get-IPInt {
+    param([string]$IP)
+    $bytes = ([System.Net.IPAddress]::Parse($IP)).GetAddressBytes()
+    $result = [int64]$bytes[0] * 16777216
+    $result = $result + [int64]$bytes[1] * 65536
+    $result = $result + [int64]$bytes[2] * 256
+    $result = $result + [int64]$bytes[3]
+    return $result
+}
+
+function Get-IntIP {
+    param([int64]$n)
+    $a = [int](($n -shr 24) -band 255)
+    $b = [int](($n -shr 16) -band 255)
+    $c = [int](($n -shr 8) -band 255)
+    $d = [int]($n -band 255)
+    return "$a.$b.$c.$d"
+}
+
+function Invoke-Details {
+    Write-Host ""
+    Write-Host "  +-----------------------------------------+" -ForegroundColor Yellow
+    Write-Host "  |       DETECTED NETWORK DETAILS          |" -ForegroundColor Yellow
+    Write-Host "  +-----------------------------------------+" -ForegroundColor Yellow
+    Write-Host ""
+
+    try {
+        # Get all active physical/virtual adapters that have an IPv4 address
+        $adapters = Get-WmiObject -Class Win32_NetworkAdapterConfiguration -Filter "IPEnabled = True"
+
+        if ($adapters -eq $null -or @($adapters).Count -eq 0) {
+            Write-Host "  ERROR: No active network adapters found." -ForegroundColor Red
+            Write-Host ""
+            return
+        }
+
+        $index = 0
+        foreach ($adapter in $adapters) {
+            $index++
+            $detectedIP      = ""
+            $detectedSubnet  = ""
+            $detectedGateway = ""
+
+            # IP address - take first IPv4 address
+            if ($adapter.IPAddress -ne $null) {
+                foreach ($ip in $adapter.IPAddress) {
+                    if ($ip -match '^\d+\.\d+\.\d+\.\d+$') {
+                        $detectedIP = $ip
+                        break
+                    }
+                }
+            }
+
+            # Subnet mask - take first IPv4 mask
+            if ($adapter.IPSubnet -ne $null) {
+                foreach ($mask in $adapter.IPSubnet) {
+                    if ($mask -match '^\d+\.\d+\.\d+\.\d+$') {
+                        $detectedSubnet = $mask
+                        break
+                    }
+                }
+            }
+
+            # Default gateway - take first IPv4 gateway
+            if ($adapter.DefaultIPGateway -ne $null) {
+                foreach ($gw in $adapter.DefaultIPGateway) {
+                    if ($gw -match '^\d+\.\d+\.\d+\.\d+$') {
+                        $detectedGateway = $gw
+                        break
+                    }
+                }
+            }
+
+            # Skip if no valid IP found
+            if ($detectedIP -eq "") { continue }
+
+            Write-Host "  Adapter $index : $($adapter.Description)" -ForegroundColor Cyan
+            Write-Host ""
+            Write-Host "  Detected values:"
+            Write-Host "  IP Address  : $detectedIP"
+            Write-Host "  Subnet Mask : $detectedSubnet"
+            $gwDisplay = $detectedGateway
+            if ($gwDisplay -eq "") { $gwDisplay = "(none detected)" }
+            Write-Host "  Gateway     : $gwDisplay"
+            Write-Host ""
+            Write-Host "  Copy the block below into the script:" -ForegroundColor Gray
+            Write-Host ""
+            Write-Host ('  $ipaddress = "' + $detectedIP + '"')
+            Write-Host ('  $subnet    = "' + $detectedSubnet + '"')
+            Write-Host ('  $gateway   = "' + $detectedGateway + '"')
+            Write-Host ""
+            Write-Host "  --"
+        }
+
+        Write-Host "  Done. Paste a block above into the script," -ForegroundColor Yellow
+        Write-Host "  set action = calculate and press F5." -ForegroundColor Yellow
+        Write-Host ""
+    }
+    catch {
+        Write-Host "  ERROR detecting network info: $_" -ForegroundColor Red
+        Write-Host ""
+    }
+}
+
+function Invoke-Calculate {
+    if ($ipaddress -eq "" -or $subnet -eq "") {
+        Write-Host ""
+        Write-Host "  ERROR: ipaddress and subnet are empty." -ForegroundColor Red
+        Write-Host "  Run action = details first, then paste the" -ForegroundColor Yellow
+        Write-Host "  output block into the variables above." -ForegroundColor Yellow
+        Write-Host ""
+        return
+    }
+
+    try {
+        $prefix  = Get-PrefixLength $subnet
+        $ones    = [int64]4294967295
+        $shift   = 32 - $prefix
+        $maskInt = ($ones -shl $shift) -band $ones
+        $wildInt = $ones -band ($ones -bxor $maskInt)
+
+        $ipInt  = Get-IPInt $ipaddress
+        $netInt = $ipInt -band $maskInt
+        $bcInt  = $netInt -bor $wildInt
+        $hosts  = [math]::Pow(2, $shift) - 2
+        $cidr   = (Get-IntIP $netInt) + "/" + $prefix
+
+        Write-Host ""
+        Write-Host "  +-----------------------------------------+" -ForegroundColor Cyan
+        Write-Host "  |      SUBNET CALCULATION RESULT          |" -ForegroundColor Cyan
+        Write-Host "  +-----------------------------------------+" -ForegroundColor Cyan
+        Write-Host "  Input IP        : $ipaddress"
+        Write-Host "  Subnet Mask     : $(Get-DottedMask $prefix)"
+        Write-Host "  CIDR Prefix     : /$prefix"
+        Write-Host "  Network Address : $(Get-IntIP $netInt)"
+        Write-Host "  Broadcast       : $(Get-IntIP $bcInt)"
+        Write-Host "  First Host      : $(Get-IntIP ($netInt + 1))"
+        Write-Host "  Last Host       : $(Get-IntIP ($bcInt - 1))"
+        Write-Host "  Usable Hosts    : $([int]$hosts)"
+        Write-Host ""
+        Write-Host "  CIDR Notation   : $cidr" -ForegroundColor Green
+        Write-Host ""
+
+        if ($gateway -ne "") {
+            $gwInt = Get-IPInt $gateway
+            $gwNet = $gwInt -band $maskInt
+            Write-Host "  Gateway         : $gateway"
+            if ($gwNet -eq $netInt) {
+                Write-Host "  Gateway Valid   : YES - within subnet" -ForegroundColor Green
+            } else {
+                Write-Host "  Gateway Valid   : NO  - outside subnet!" -ForegroundColor Red
+            }
+            Write-Host ""
+        }
+    }
+    catch {
+        Write-Host "  ERROR: $_" -ForegroundColor Red
+    }
+}
+
+# -----------------------------------------------------------
+# MAIN
+# -----------------------------------------------------------
+if ($action -eq "details") {
+    Invoke-Details
+} elseif ($action -eq "calculate") {
+    Invoke-Calculate
+} else {
+    Write-Host ""
+    Write-Host "  ERROR: Unknown action '$action'" -ForegroundColor Red
+    Write-Host "  Set action to 'details' or 'calculate'" -ForegroundColor Yellow
+    Write-Host ""
+}
